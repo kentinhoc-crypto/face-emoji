@@ -1,0 +1,374 @@
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face Emoji Tracker</title>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: #10121c;
+  color: white;
+  font-family: Arial, sans-serif;
+  text-align: center;
+}
+
+header {
+  padding: 22px;
+  background: #191d2b;
+}
+
+h1 { color: #8b9cff; }
+
+main {
+  max-width: 600px;
+  margin: auto;
+  padding: 18px;
+}
+
+video {
+  width: 100%;
+  border-radius: 15px;
+  background: #252a39;
+  transform: scaleX(-1);
+}
+
+.preview {
+  width: 190px;
+  height: 190px;
+  margin: 20px auto;
+  background: #202538;
+  border: 2px solid #657cff;
+  border-radius: 25px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#avatar {
+  font-size: 115px;
+  transition: transform .12s;
+}
+
+button, select {
+  width: 100%;
+  padding: 15px;
+  margin: 8px 0;
+  border: 0;
+  border-radius: 10px;
+  font-size: 16px;
+}
+
+button {
+  background: #667cff;
+  color: white;
+  font-weight: bold;
+}
+
+button:disabled { opacity: .5; }
+
+select {
+  background: #252a39;
+  color: white;
+}
+
+.status {
+  background: #202538;
+  padding: 15px;
+  border-radius: 12px;
+  text-align: left;
+}
+
+.status p { margin: 9px 0; }
+
+#message {
+  color: #a9b5ff;
+  overflow-wrap: anywhere;
+}
+</style>
+</head>
+
+<body>
+
+<header>
+  <h1>🎭 Face Emoji Tracker</h1>
+  <p>Controle um emoji com seu rosto!</p>
+</header>
+
+<main>
+
+<h3>1. Escolha seu personagem</h3>
+
+<select id="emojiSelect">
+  <option value="happy">😀 Clássico</option>
+  <option value="cat">😺 Gato</option>
+  <option value="robot">🤖 Robô</option>
+  <option value="alien">👽 Alien</option>
+  <option value="monkey">🐵 Macaco</option>
+  <option value="dog">🐶 Cachorro</option>
+  <option value="bear">🐻 Urso</option>
+</select>
+
+<h3>2. Câmera frontal</h3>
+
+<video id="video" autoplay muted playsinline></video>
+
+<button id="start">📷 Iniciar rastreamento</button>
+<button id="stop" disabled>⏹ Parar câmera</button>
+
+<h3>3. Emoji animado</h3>
+
+<div class="preview">
+  <span id="avatar">😀</span>
+</div>
+
+<div class="status">
+  <p>Estado: <b id="expression">Aguardando</b></p>
+  <p>Sorriso: <b id="smile">0%</b></p>
+  <p>Boca: <b id="mouth">0%</b></p>
+  <p>Piscada: <b id="blink">Não</b></p>
+  <p>Sobrancelhas: <b id="brow">Normal</b></p>
+</div>
+
+<p id="message">Pronto para iniciar.</p>
+
+</main>
+
+<script type="module">
+
+import {
+  FaceLandmarker,
+  FilesetResolver
+} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+const $ = id => document.getElementById(id);
+
+const video = $("video");
+const avatar = $("avatar");
+
+let camera = null;
+let landmarker = null;
+let running = false;
+let frame = null;
+let lastTime = -1;
+
+const emojis = {
+  happy: ["😀","😄","😮","😉","😲","😢"],
+  cat: ["😺","😸","🙀","😽","🙀","😿"],
+  robot: ["🤖","😃","😮","😑","😲","😢"],
+  alien: ["👽","😄","😮","😉","😲","😢"],
+  monkey: ["🐵","😆","😮","😉","😲","😢"],
+  dog: ["🐶","😄","😮","😉","😲","😢"],
+  bear: ["🐻","😄","😮","😉","😲","😢"]
+};
+
+let current = 0;
+
+function setEmoji(index) {
+  current = index;
+  const selected = $("emojiSelect").value;
+  avatar.textContent = emojis[selected][index];
+}
+
+$("emojiSelect").onchange = () => setEmoji(current);
+
+async function loadModel() {
+  $("message").textContent = "Carregando modelo facial...";
+
+  const vision = await FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+  );
+
+  const options = {
+    baseOptions: {
+      modelAssetPath:
+        "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
+    },
+    runningMode: "VIDEO",
+    numFaces: 1,
+    outputFaceBlendshapes: true
+  };
+
+  try {
+    landmarker = await FaceLandmarker.createFromOptions(
+      vision,
+      {...options, baseOptions: {
+        ...options.baseOptions,
+        delegate: "GPU"
+      }}
+    );
+  } catch (e) {
+    landmarker = await FaceLandmarker.createFromOptions(
+      vision,
+      {...options, baseOptions: {
+        ...options.baseOptions,
+        delegate: "CPU"
+      }}
+    );
+  }
+}
+
+async function startCamera() {
+  $("start").disabled = true;
+
+  try {
+    if (!window.isSecureContext ||
+        !navigator.mediaDevices ||
+        !navigator.mediaDevices.getUserMedia) {
+      throw new Error(
+        "Abra esta página por HTTPS ou localhost. Arquivos content:// não liberam a câmera."
+      );
+    }
+
+    if (!landmarker) await loadModel();
+
+    $("message").textContent = "Solicitando permissão da câmera...";
+
+    camera = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: { ideal: "user" },
+        width: { ideal: 640 },
+        height: { ideal: 480 }
+      }
+    });
+
+    video.srcObject = camera;
+    await video.play();
+
+    running = true;
+    $("stop").disabled = false;
+    $("message").textContent = "Câmera ativa! Faça expressões.";
+
+    detect();
+
+  } catch (error) {
+    console.error(error);
+
+    let msg = error.message;
+
+    if (error.name === "NotAllowedError" ||
+        error.name === "PermissionDeniedError") {
+      msg = "Permissão negada. Libere a câmera nas configurações do Chrome.";
+    }
+
+    if (error.name === "NotFoundError") {
+      msg = "Nenhuma câmera foi encontrada.";
+    }
+
+    $("message").textContent = "Erro: " + msg;
+    stopCamera();
+  } finally {
+    $("start").disabled = false;
+  }
+}
+
+function detect() {
+  if (!running) return;
+
+  if (video.readyState >= 2 &&
+      video.currentTime !== lastTime) {
+
+    lastTime = video.currentTime;
+
+    const result = landmarker.detectForVideo(
+      video,
+      performance.now()
+    );
+
+    if (result.faceBlendshapes.length) {
+      analyze(result.faceBlendshapes[0].categories);
+    } else {
+      $("expression").textContent = "Rosto não encontrado";
+      setEmoji(0);
+    }
+  }
+
+  frame = requestAnimationFrame(detect);
+}
+
+function analyze(categories) {
+  const d = {};
+
+  categories.forEach(item => {
+    d[item.categoryName] = item.score;
+  });
+
+  const smile = Math.max(
+    d.mouthSmileLeft || 0,
+    d.mouthSmileRight || 0
+  );
+
+  const mouth = d.jawOpen || 0;
+
+  const blink = Math.max(
+    d.eyeBlinkLeft || 0,
+    d.eyeBlinkRight || 0
+  );
+
+  const brow = d.browInnerUp || 0;
+  const frown = d.mouthFrownLeft || 0;
+
+  let index = 0;
+  let label = "Expressão neutra";
+
+  if (mouth > .55 && brow > .3) {
+    index = 4;
+    label = "Surpreso!";
+  } else if (blink > .65) {
+    index = 3;
+    label = "Piscando!";
+  } else if (mouth > .4) {
+    index = 2;
+    label = "Boca aberta!";
+  } else if (smile > .5) {
+    index = 1;
+    label = "Sorrindo!";
+  } else if (frown > .5) {
+    index = 5;
+    label = "Expressão triste";
+  }
+
+  setEmoji(index);
+
+  avatar.style.transform =
+    `scale(${1 + mouth * .15 + smile * .08})`;
+
+  $("expression").textContent = label;
+  $("smile").textContent = Math.round(smile * 100) + "%";
+  $("mouth").textContent = Math.round(mouth * 100) + "%";
+  $("blink").textContent = blink > .65 ? "Sim" : "Não";
+  $("brow").textContent = brow > .4 ? "Levantadas" : "Normal";
+}
+
+function stopCamera() {
+  running = false;
+
+  if (frame) cancelAnimationFrame(frame);
+  frame = null;
+
+  if (camera) {
+    camera.getTracks().forEach(track => track.stop());
+    camera = null;
+  }
+
+  video.srcObject = null;
+
+  $("stop").disabled = true;
+  setEmoji(0);
+  avatar.style.transform = "none";
+}
+
+$("start").addEventListener("click", startCamera);
+$("stop").addEventListener("click", stopCamera);
+
+window.addEventListener("pagehide", stopCamera);
+
+</script>
+
+</body>
+</html>
