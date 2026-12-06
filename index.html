@@ -4,23 +4,23 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Face Motion Avatar 2.0</title>
+<title>Face Motion Avatar 3.0</title>
 
 <style>
 *{box-sizing:border-box}
 body{
- margin:0;background:#0c0e17;color:white;
- font-family:Arial;text-align:center
+ margin:0;background:#0b0d16;color:white;
+ font-family:Arial,sans-serif;text-align:center
 }
 header{padding:20px;background:#171b2b}
-h1{color:#94a5ff;margin:0}
-main{max-width:600px;margin:auto;padding:18px}
+h1{color:#9aaaff;margin:0}
+main{max-width:650px;margin:auto;padding:16px}
 video{
  width:100%;border-radius:15px;
  background:#202438;transform:scaleX(-1)
 }
 canvas{
- width:100%;max-width:390px;
+ width:100%;max-width:460px;
  aspect-ratio:1;display:block;margin:15px auto
 }
 button,select{
@@ -34,50 +34,50 @@ select{background:#202438;color:white}
  background:#191d2d;padding:15px;
  border-radius:14px;margin-top:15px;text-align:left
 }
-.panel p{margin:9px 0}
+.panel p{margin:8px 0}
 #message{color:#a9b8ff;overflow-wrap:anywhere}
 small{color:#9da4bd}
 </style>
 </head>
 
 <body>
-
 <header>
-<h1>Face Motion Avatar 2.0</h1>
-<p>Seu rosto controla cada expressão!</p>
+<h1>Face Motion Avatar 3.0</h1>
+<p>Expressões faciais em tempo real</p>
 </header>
 
 <main>
 
 <h3>PERSONAGEM</h3>
 <select id="style">
-<option value="classic">😀 Clássico</option>
+<option value="human">😀 Humano</option>
 <option value="cat">😺 Gato</option>
 <option value="robot">🤖 Robô</option>
 <option value="alien">👽 Alienígena</option>
 </select>
 
-<h3>CÂMERA FRONTAL</h3>
+<h3>CÂMERA</h3>
 <video id="video" autoplay muted playsinline></video>
 
 <button id="start">📷 Iniciar rastreamento</button>
-<button id="stop" disabled>⏹ Parar câmera</button>
+<button id="stop" disabled>⏹ Desligar</button>
 
-<h3>AVATAR EM TEMPO REAL</h3>
-<canvas id="avatar" width="512" height="512"></canvas>
+<h3>AVATAR</h3>
+<canvas id="avatar" width="600" height="600"></canvas>
 
 <div class="panel">
-<p>Rastreamento: <b id="tracking">Desativado</b></p>
+<p>Status: <b id="tracking">Desativado</b></p>
 <p>Sorriso: <b id="smile">0%</b></p>
 <p>Boca aberta: <b id="mouth">0%</b></p>
-<p>Piscada esquerda: <b id="blinkL">0%</b></p>
-<p>Piscada direita: <b id="blinkR">0%</b></p>
+<p>Olho esquerdo: <b id="eyeL">0%</b></p>
+<p>Olho direito: <b id="eyeR">0%</b></p>
 <p>Sobrancelhas: <b id="brow">0%</b></p>
-<p>Olhar: <b id="gaze">Centralizado</b></p>
+<p>Franzir: <b id="frown">0%</b></p>
+<p>Inclinação: <b id="head">0°</b></p>
 </div>
 
 <p id="message">Pronto para iniciar.</p>
-<small>O rastreamento utiliza processamento facial MediaPipe.</small>
+<small>MediaPipe Face Landmarker</small>
 
 </main>
 
@@ -93,17 +93,22 @@ const video=$("video");
 const canvas=$("avatar");
 const ctx=canvas.getContext("2d");
 
-let landmarker=null;
+let model=null;
 let camera=null;
 let running=false;
-let frame=null;
+let raf=null;
 let lastTime=-1;
+let headAngle=0;
+let targetAngle=0;
 
 const names=[
 "jawOpen",
 "mouthSmileLeft","mouthSmileRight",
 "mouthFrownLeft","mouthFrownRight",
+"mouthStretchLeft","mouthStretchRight",
+"mouthPucker","mouthFunnel",
 "eyeBlinkLeft","eyeBlinkRight",
+"eyeWideLeft","eyeWideRight",
 "browInnerUp",
 "browOuterUpLeft","browOuterUpRight",
 "browDownLeft","browDownRight",
@@ -111,57 +116,67 @@ const names=[
 "eyeLookInRight","eyeLookOutRight",
 "eyeLookUpLeft","eyeLookUpRight",
 "eyeLookDownLeft","eyeLookDownRight",
-"mouthPucker","mouthFunnel",
-"mouthStretchLeft","mouthStretchRight",
-"cheekSquintLeft","cheekSquintRight"
+"cheekSquintLeft","cheekSquintRight",
+"cheekPuff",
+"noseSneerLeft","noseSneerRight"
 ];
 
-const values={};
-const targets={};
+const v={};
+const t={};
 
-names.forEach(n=>values[n]=targets[n]=0);
+names.forEach(n=>v[n]=t[n]=0);
 
-const clamp=(v,min=0,max=1)=>
-Math.max(min,Math.min(max,v));
+const clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b,x));
 
-async function loadModel(){
+function get(n){return v[n]||0;}
+
+async function initialize(){
+
  $("message").textContent="Carregando modelo facial...";
 
  const vision=await FilesetResolver.forVisionTasks(
  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
  );
 
- const base={
-  modelAssetPath:
-  "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
- };
-
  const options={
-  baseOptions:base,
+  baseOptions:{
+   modelAssetPath:
+   "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
+  },
   runningMode:"VIDEO",
   numFaces:1,
   outputFaceBlendshapes:true
  };
 
  try{
-  landmarker=await FaceLandmarker.createFromOptions(
-   vision,{...options,baseOptions:{...base,delegate:"GPU"}}
+  model=await FaceLandmarker.createFromOptions(
+   vision,{
+    ...options,
+    baseOptions:{...options.baseOptions,delegate:"GPU"}
+   }
   );
  }catch{
-  landmarker=await FaceLandmarker.createFromOptions(
-   vision,{...options,baseOptions:{...base,delegate:"CPU"}}
+  model=await FaceLandmarker.createFromOptions(
+   vision,{
+    ...options,
+    baseOptions:{...options.baseOptions,delegate:"CPU"}
+   }
   );
  }
 }
 
 async function startCamera(){
+
  $("start").disabled=true;
 
  try{
-  if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia)
-   throw new Error("Abra o site usando HTTPS.");
 
-  if(!landmarker)await loadModel();
+  if(!window.isSecureContext ||
+     !navigator.mediaDevices?.getUserMedia){
+   throw new Error("Abra o site através de HTTPS.");
+  }
+
+  if(!model)await initialize();
 
   camera=await navigator.mediaDevices.getUserMedia({
    audio:false,
@@ -178,7 +193,7 @@ async function startCamera(){
   running=true;
   $("stop").disabled=false;
   $("tracking").textContent="Ativo";
-  $("message").textContent="Rosto sendo rastreado.";
+  $("message").textContent="Rosto detectado.";
 
   detect();
 
@@ -191,40 +206,63 @@ async function startCamera(){
 }
 
 function detect(){
+
  if(!running)return;
 
- if(video.readyState>=2&&video.currentTime!==lastTime){
+ if(video.readyState>=2 && video.currentTime!==lastTime){
+
   lastTime=video.currentTime;
 
-  const result=landmarker.detectForVideo(
+  const result=model.detectForVideo(
    video,performance.now()
   );
 
   if(result.faceBlendshapes.length){
-   result.faceBlendshapes[0].categories.forEach(item=>{
-    if(item.categoryName in targets)
-     targets[item.categoryName]=item.score;
+
+   const categories=result.faceBlendshapes[0].categories;
+
+   categories.forEach(item=>{
+    if(item.categoryName in t)
+     t[item.categoryName]=item.score;
    });
+
+   // Inclinação da cabeça usando os pontos faciais
+   const landmarks=result.faceLandmarks[0];
+
+   const left=landmarks[33];
+   const right=landmarks[263];
+
+   if(left&&right){
+    targetAngle=Math.atan2(
+     right.y-left.y,
+     right.x-left.x
+    );
+   }
+
   }else{
-   names.forEach(n=>targets[n]=0);
+   names.forEach(n=>t[n]=0);
   }
  }
 
- smooth();
- drawAvatar();
- updateStatus();
-
- frame=requestAnimationFrame(detect);
-}
-
-function smooth(){
+ // Resposta rápida com suavização
  names.forEach(n=>{
-  const amplified=clamp(
-   Math.pow(Math.max(0,targets[n]),.72)*1.18
+  const sensitivity=1.28;
+  const target=clamp(
+   Math.pow(Math.max(0,t[n]),.78)*sensitivity
   );
-  values[n]+=(amplified-values[n])*.48;
+
+  v[n]+=(target-v[n])*.42;
  });
+
+ headAngle+=(targetAngle-headAngle)*.16;
+
+ draw();
+ update();
+
+ raf=requestAnimationFrame(detect);
 }
+
+// DESENHO
 
 function ellipse(x,y,rx,ry,color){
  ctx.fillStyle=color;
@@ -233,290 +271,428 @@ function ellipse(x,y,rx,ry,color){
  ctx.fill();
 }
 
-function eye(x,y,blink,lx,ly){
- const h=37*(1-clamp(blink,0,1));
-
- ellipse(x,y,48,h,"#fff");
-
- if(h>5){
-  const px=x+lx*18;
-  const py=y+ly*14;
-  ellipse(px,py,20,h*.67,"#4773d5");
-  ellipse(px,py,10,h*.48,"#121827");
-  ellipse(px-5,py-8,5,5,"white");
- }
-
- ctx.strokeStyle="#34251d";
- ctx.lineWidth=6;
+function line(x1,y1,x2,y2,color,width){
+ ctx.strokeStyle=color;
+ ctx.lineWidth=width;
+ ctx.lineCap="round";
  ctx.beginPath();
- ctx.ellipse(x,y,48,Math.max(1,h),0,0,Math.PI*2);
+ ctx.moveTo(x1,y1);
+ ctx.lineTo(x2,y2);
  ctx.stroke();
 }
 
-function brow(x,y,up,down,side){
- const lift=up*42;
- const lower=down*35;
+function faceShape(color){
 
- ctx.strokeStyle="#54321d";
- ctx.lineWidth=12;
+ ctx.fillStyle=color;
+ ctx.strokeStyle="#8d604b";
+ ctx.lineWidth=3;
+
+ ctx.beginPath();
+ ctx.moveTo(300,95);
+
+ ctx.bezierCurveTo(
+  435,95,490,190,465,345
+ );
+
+ ctx.bezierCurveTo(
+  445,475,375,520,300,525
+ );
+
+ ctx.bezierCurveTo(
+  225,520,155,475,135,345
+ );
+
+ ctx.bezierCurveTo(
+  110,190,165,95,300,95
+ );
+
+ ctx.closePath();
+ ctx.fill();
+ ctx.stroke();
+}
+
+function drawEye(x,y,blink,wide,lx,ly){
+
+ const openness=clamp(1-blink*.99+wide*.25);
+ const h=35*openness;
+
+ // Pálpebra e globo ocular
+ ctx.fillStyle="#fff";
+ ctx.beginPath();
+
+ ctx.moveTo(x-47,y);
+ ctx.quadraticCurveTo(
+  x,y-44*openness,
+  x+47,y
+ );
+ ctx.quadraticCurveTo(
+  x,y+37*openness,
+  x-47,y
+ );
+
+ ctx.fill();
+
+ if(openness>.12){
+
+  const px=x+clamp(lx,-1,1)*17;
+  const py=y+clamp(ly,-1,1)*13;
+
+  // Íris
+  ellipse(px,py,19,Math.max(2,h*.56),"#4276bd");
+  ellipse(px,py,10,Math.max(2,h*.48),"#151925");
+  ellipse(px-5,py-7,5,5,"white");
+ }
+
+ // Pálpebra superior
+ ctx.strokeStyle="#493027";
+ ctx.lineWidth=8;
+ ctx.beginPath();
+ ctx.moveTo(x-47,y);
+ ctx.quadraticCurveTo(
+  x,y-44*openness,
+  x+47,y
+ );
+ ctx.stroke();
+
+ // Pálpebra inferior
+ ctx.strokeStyle="#94664f";
+ ctx.lineWidth=4;
+ ctx.beginPath();
+ ctx.moveTo(x-43,y+3);
+ ctx.quadraticCurveTo(
+  x,y+39*openness,
+  x+43,y+3
+ );
+ ctx.stroke();
+}
+
+function drawBrow(x,y,up,down){
+
+ const lift=up*53;
+ const lower=down*42;
+
+ ctx.strokeStyle="#4a2c21";
+ ctx.lineWidth=13;
  ctx.lineCap="round";
 
  ctx.beginPath();
- ctx.moveTo(x-43,y+lower-lift);
+ ctx.moveTo(x-47,y+lower-lift);
  ctx.quadraticCurveTo(
-  x,y-12-lift,
-  x+43,y+lower-lift
+  x,y-15-lift+lower,
+  x+47,y+lower-lift
  );
  ctx.stroke();
 }
 
-function mouth(){
- const open=values.jawOpen;
- const smile=Math.max(
-  values.mouthSmileLeft,values.mouthSmileRight
- );
- const frown=Math.max(
-  values.mouthFrownLeft,values.mouthFrownRight
- );
- const pucker=Math.max(
-  values.mouthPucker,values.mouthFunnel
- );
+function drawMouth(){
 
- const leftSmile=values.mouthSmileLeft;
- const rightSmile=values.mouthSmileRight;
+ const open=get("jawOpen");
+ const smileL=get("mouthSmileLeft");
+ const smileR=get("mouthSmileRight");
+ const frownL=get("mouthFrownLeft");
+ const frownR=get("mouthFrownRight");
 
- const width=55+smile*65+pucker*20;
- const height=3+open*95+pucker*20;
- const curve=(leftSmile+rightSmile)*32-frown*55;
+ const smile=(smileL+smileR)/2;
+ const frown=(frownL+frownR)/2;
+ const pucker=Math.max(get("mouthPucker"),get("mouthFunnel"));
 
- // Abertura da boca
- ctx.fillStyle="#54212d";
+ const stretchL=get("mouthStretchLeft");
+ const stretchR=get("mouthStretchRight");
+
+ const width=55+smile*60+pucker*12+
+ (stretchL+stretchR)*18;
+
+ const height=3+open*108+pucker*17;
+
+ const leftCurve=smileL*55-frownL*48;
+ const rightCurve=smileR*55-frownR*48;
+
+ const centerCurve=(leftCurve+rightCurve)/2;
+
+ // Boca
+ ctx.fillStyle="#481c27";
  ctx.beginPath();
- ctx.moveTo(256-width,350);
- ctx.bezierCurveTo(
-  256-width*.65,350+curve-height,
-  256+width*.65,350+curve-height,
-  256+width,350
+
+ ctx.moveTo(300-width,365);
+
+ ctx.quadraticCurveTo(
+  300-width*.5,365+centerCurve-height,
+  300,365+centerCurve-height
  );
- ctx.bezierCurveTo(
-  256+width*.65,350+curve+height,
-  256-width*.65,350+curve+height,
-  256-width,350
+
+ ctx.quadraticCurveTo(
+  300+width*.5,365+centerCurve-height,
+  300+width,365
  );
+
+ ctx.quadraticCurveTo(
+  300+width*.5,365+centerCurve+height,
+  300,365+centerCurve+height
+ );
+
+ ctx.quadraticCurveTo(
+  300-width*.5,365+centerCurve+height,
+  300-width,365
+ );
+
  ctx.closePath();
  ctx.fill();
 
- // Dentes superiores
- if(open>.035){
-  const toothHeight=clamp(open*1.5)*25+4;
+ // Recorte interno para dentes e língua
+ ctx.save();
 
-  ctx.save();
+ ctx.beginPath();
+ ctx.moveTo(300-width+2,365);
+ ctx.quadraticCurveTo(
+  300,365+centerCurve-height,
+  300+width-2,365
+ );
+ ctx.quadraticCurveTo(
+  300,365+centerCurve+height,
+  300-width+2,365
+ );
+ ctx.clip();
 
-  ctx.beginPath();
-  ctx.moveTo(256-width+5,350);
-  ctx.bezierCurveTo(
-   256-width*.65,350+curve-height,
-   256+width*.65,350+curve-height,
-   256+width-5,350
-  );
-  ctx.lineTo(256-width+5,350);
-  ctx.clip();
+ if(open>.025){
 
-  ctx.fillStyle="#fffdf4";
+  // Dentes superiores
+  const toothH=clamp(open*1.5)*34+3;
+
+  ctx.fillStyle="#fffdf7";
   ctx.fillRect(
-   256-width,350+curve-toothHeight,
-   width*2,toothHeight+5
+   300-width,365+centerCurve-toothH,
+   width*2,toothH+8
   );
 
-  // Separação dos dentes
-  ctx.strokeStyle="#d6d1c7";
+  // Separação natural dos dentes
+  ctx.strokeStyle="#d7d2c9";
   ctx.lineWidth=1.5;
 
-  for(let i=-3;i<=3;i++){
-   const x=256+i*width/4;
+  for(let i=-4;i<=4;i++){
+   const x=300+i*width/5;
+
    ctx.beginPath();
-   ctx.moveTo(x,350+curve-toothHeight);
-   ctx.lineTo(x,350+curve+3);
+   ctx.moveTo(x,365+centerCurve-toothH);
+   ctx.lineTo(x,365+centerCurve+2);
    ctx.stroke();
   }
 
-  ctx.restore();
-
   // Língua
-  if(open>.4){
+  if(open>.23){
    ellipse(
-    256,350+curve+height*.68,
-    width*.34,open*15+4,"#e87588"
+    300,365+centerCurve+height*.67,
+    width*.35,open*22+3,"#df7488"
    );
   }
 
   // Dentes inferiores
-  if(open>.45){
-   ctx.save();
-   ctx.beginPath();
-   ctx.moveTo(256-width+5,350);
-   ctx.bezierCurveTo(
-    256-width*.65,350+curve+height,
-    256+width*.65,350+curve+height,
-    256+width-5,350
-   );
-   ctx.lineTo(256-width+5,350);
-   ctx.clip();
+  if(open>.5){
 
-   ctx.fillStyle="#f5f1e8";
+   ctx.fillStyle="#f8f3e9";
    ctx.fillRect(
-    256-width,350+curve+height-toothHeight,
-    width*2,toothHeight+5
+    300-width,365+centerCurve+height-26,
+    width*2,35
    );
 
-   ctx.restore();
+   ctx.strokeStyle="#d6d1c7";
+   ctx.lineWidth=1;
+
+   for(let i=-3;i<=3;i++){
+    const x=300+i*width/4;
+    line(x,365+centerCurve+height-25,
+         x,365+centerCurve+height+5,"#d6d1c7",1);
+   }
   }
  }
 
+ ctx.restore();
+
  // Contorno dos lábios
- ctx.strokeStyle="#632c36";
- ctx.lineWidth=5;
+ ctx.strokeStyle="#733b43";
+ ctx.lineWidth=6;
+
  ctx.beginPath();
- ctx.moveTo(256-width,350);
+ ctx.moveTo(300-width,365);
  ctx.quadraticCurveTo(
-  256,350+curve-height,
-  256+width,350
+  300,365+centerCurve-height,
+  300+width,365
  );
  ctx.stroke();
 }
 
-function drawAvatar(){
+function drawNose(){
+
+ const puff=get("cheekPuff");
+
+ // Ponte do nariz
+ ctx.strokeStyle="#b77e57";
+ ctx.lineWidth=5;
+ ctx.lineCap="round";
+
+ ctx.beginPath();
+ ctx.moveTo(300,270);
+ ctx.quadraticCurveTo(
+  286,307,
+  300,316
+ );
+ ctx.stroke();
+
+ ellipse(288,320,6,4,"#9f694b");
+ ellipse(312,320,6,4,"#9f694b");
+}
+
+function draw(){
+
  const style=$("style").value;
 
- const smile=Math.max(
-  values.mouthSmileLeft,values.mouthSmileRight
- );
+ ctx.clearRect(0,0,600,600);
 
- const lookX=(
-  values.eyeLookOutLeft-values.eyeLookInLeft+
-  values.eyeLookInRight-values.eyeLookOutRight
- )/2;
+ // Fundo
+ ellipse(300,300,285,285,"#171d30");
 
- const lookY=(
-  values.eyeLookDownLeft+values.eyeLookDownRight-
-  values.eyeLookUpLeft-values.eyeLookUpRight
- )/2;
+ ctx.save();
 
- ctx.clearRect(0,0,512,512);
- ellipse(256,256,244,244,"#171d30");
+ // Inclinação da cabeça
+ ctx.translate(300,300);
+ ctx.rotate(clamp(headAngle,-.35,.35));
+ ctx.translate(-300,-300);
 
- let color="#ffcf78";
+ let color="#f4c18d";
 
- if(style==="cat")color="#ffc8a3";
- if(style==="robot")color="#9eb8d1";
- if(style==="alien")color="#92df9b";
+ if(style==="cat")color="#edbd9d";
+ if(style==="robot")color="#9db5cf";
+ if(style==="alien")color="#8bdc9d";
 
- // Orelhas de gato
+ // Orelhas
  if(style==="cat"){
   ctx.fillStyle=color;
   ctx.beginPath();
-  ctx.moveTo(105,155);
-  ctx.lineTo(130,45);
-  ctx.lineTo(220,125);
-  ctx.lineTo(292,125);
-  ctx.lineTo(382,45);
-  ctx.lineTo(407,155);
+  ctx.moveTo(145,185);
+  ctx.lineTo(155,55);
+  ctx.lineTo(250,130);
+  ctx.lineTo(350,130);
+  ctx.lineTo(445,55);
+  ctx.lineTo(455,185);
   ctx.fill();
  }
 
  // Cabeça
- ctx.fillStyle=color;
- ctx.strokeStyle=style==="robot"?"#607d9a":"#a87945";
- ctx.lineWidth=5;
-
- ctx.beginPath();
-
  if(style==="robot"){
-  ctx.roundRect(92,95,328,340,65);
+  ctx.fillStyle=color;
+  ctx.beginPath();
+  ctx.roundRect(120,100,360,430,65);
+  ctx.fill();
+  ctx.strokeStyle="#607b9c";
+  ctx.lineWidth=5;
+  ctx.stroke();
  }else{
-  ctx.ellipse(256,260,164,185,0,0,Math.PI*2);
+  faceShape(color);
  }
 
- ctx.fill();
- ctx.stroke();
-
  // Bochechas
- ctx.globalAlpha=clamp(smile*.7);
- ellipse(140,305,31,17,"#ff777e");
- ellipse(372,305,31,17,"#ff777e");
+ const blush=clamp(
+  Math.max(get("mouthSmileLeft"),get("mouthSmileRight"))+
+  get("cheekSquintLeft")*.4
+ );
+
+ ctx.globalAlpha=blush*.7;
+ ellipse(170,340,37,20,"#ef777e");
+ ellipse(430,340,37,20,"#ef777e");
  ctx.globalAlpha=1;
 
  // Olhos
- eye(185,230,values.eyeBlinkLeft,lookX,lookY);
- eye(327,230,values.eyeBlinkRight,lookX,lookY);
+ const lx=get("eyeLookOutLeft")-get("eyeLookInLeft");
+ const rx=get("eyeLookInRight")-get("eyeLookOutRight");
+
+ const ly=get("eyeLookDownLeft")-get("eyeLookUpLeft");
+ const ry=get("eyeLookDownRight")-get("eyeLookUpRight");
+
+ drawEye(220,250,get("eyeBlinkLeft"),
+  get("eyeWideLeft"),lx,ly);
+
+ drawEye(380,250,get("eyeBlinkRight"),
+  get("eyeWideRight"),rx,ry);
 
  // Sobrancelhas
- brow(
-  185,170,
-  values.browInnerUp+values.browOuterUpLeft,
-  values.browDownLeft,"left"
+ drawBrow(
+  220,185,
+  get("browInnerUp")+get("browOuterUpLeft"),
+  get("browDownLeft")
  );
 
- brow(
-  327,170,
-  values.browInnerUp+values.browOuterUpRight,
-  values.browDownRight,"right"
+ drawBrow(
+  380,185,
+  get("browInnerUp")+get("browOuterUpRight"),
+  get("browDownRight")
  );
 
  // Nariz
- if(style!=="robot")
-  ellipse(256,298,10,7,"#d69c68");
+ if(style!=="robot")drawNose();
 
- // Boca e dentes
- mouth();
+ // Boca
+ drawMouth();
 
- // Detalhes robóticos
+ // Detalhes
  if(style==="robot"){
-  ctx.strokeStyle="#526f91";
-  ctx.lineWidth=8;
-  ctx.beginPath();
-  ctx.moveTo(115,270);
-  ctx.lineTo(75,270);
-  ctx.moveTo(397,270);
-  ctx.lineTo(437,270);
-  ctx.stroke();
+  line(120,300,75,300,"#647e9a",12);
+  line(480,300,525,300,"#647e9a",12);
  }
 
- $("gaze").textContent=
-  lookX>.2?"Direita":
-  lookX<-.2?"Esquerda":"Centralizado";
+ if(style==="cat"){
+  line(155,365,90,350,"#8e6651",3);
+  line(155,380,90,390,"#8e6651",3);
+  line(445,365,510,350,"#8e6651",3);
+  line(445,380,510,390,"#8e6651",3);
+ }
+
+ ctx.restore();
 }
 
-function updateStatus(){
+function update(){
+
  const smile=Math.max(
-  values.mouthSmileLeft,values.mouthSmileRight
+  get("mouthSmileLeft"),get("mouthSmileRight")
  );
 
  $("smile").textContent=Math.round(smile*100)+"%";
- $("mouth").textContent=Math.round(values.jawOpen*100)+"%";
- $("blinkL").textContent=
-  Math.round(values.eyeBlinkLeft*100)+"%";
- $("blinkR").textContent=
-  Math.round(values.eyeBlinkRight*100)+"%";
+ $("mouth").textContent=Math.round(get("jawOpen")*100)+"%";
+
+ $("eyeL").textContent=
+ Math.round((1-get("eyeBlinkLeft"))*100)+"%";
+
+ $("eyeR").textContent=
+ Math.round((1-get("eyeBlinkRight"))*100)+"%";
+
  $("brow").textContent=
-  Math.round(values.browInnerUp*100)+"%";
+ Math.round(get("browInnerUp")*100)+"%";
+
+ $("frown").textContent=Math.round(
+ Math.max(get("mouthFrownLeft"),get("mouthFrownRight"))*100
+ )+"%";
+
+ $("head").textContent=
+ Math.round(headAngle*57.2958)+"°";
 }
 
 function stopCamera(){
+
  running=false;
- if(frame)cancelAnimationFrame(frame);
- frame=null;
+
+ if(raf)cancelAnimationFrame(raf);
+ raf=null;
 
  if(camera){
-  camera.getTracks().forEach(t=>t.stop());
+  camera.getTracks().forEach(track=>track.stop());
   camera=null;
  }
 
  video.srcObject=null;
 
- names.forEach(n=>values[n]=targets[n]=0);
+ names.forEach(n=>v[n]=t[n]=0);
 
- drawAvatar();
+ headAngle=targetAngle=0;
+
+ draw();
 
  $("tracking").textContent="Desativado";
  $("stop").disabled=true;
@@ -525,11 +701,11 @@ function stopCamera(){
 
 $("start").addEventListener("click",startCamera);
 $("stop").addEventListener("click",stopCamera);
-$("style").addEventListener("change",drawAvatar);
+$("style").addEventListener("change",draw);
 
 window.addEventListener("pagehide",stopCamera);
 
-drawAvatar();
+draw();
 
 </script>
 </body>
